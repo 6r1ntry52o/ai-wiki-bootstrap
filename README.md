@@ -1,4 +1,4 @@
-# ai-wiki-bootstrap（仮）
+# ai-wiki-bootstrap
 
 複数人で AI 駆動開発をするチームのための「ノウハウ Wiki」を、開発リポジトリ 1 つにつき 1 つ立ち上げる道具。
 
@@ -61,7 +61,7 @@ flowchart LR
 
 1. 3 つを同じフォルダに clone する。
    ```
-   git clone <このリポジトリの URL> ai-wiki-bootstrap
+   git clone https://github.com/6r1ntry52o/ai-wiki-bootstrap.git
    git clone <dev-repo の URL> my-product
    git clone <wiki-repo の URL> my-product-wiki
    ```
@@ -160,4 +160,4 @@ node --test tests/wiki-ops.test.mjs
 
 ## ライセンス
 
-未定。
+[MIT](LICENSE)
