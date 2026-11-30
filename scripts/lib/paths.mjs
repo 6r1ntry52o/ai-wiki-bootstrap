@@ -64,6 +64,14 @@ export function safeRemove(root, target) {
   return filename;
 }
 
+export function safeCopyFile(root, sourceAbs, target) {
+  const filename = resolveSafe(root, target);
+  if (!path.isAbsolute(sourceAbs)) throw new Error(`コピー元は絶対パスが必要です: ${sourceAbs}`);
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  fs.copyFileSync(sourceAbs, filename);
+  return filename;
+}
+
 function findWikiRoot(start) {
   let current = path.resolve(start);
   while (true) {

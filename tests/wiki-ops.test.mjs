@@ -422,8 +422,222 @@ test('safety helpers reject escape paths and scripts avoid prohibited APIs', asy
   for (const file of files) {
     const source = fs.readFileSync(file, 'utf8');
     for (const text of forbidden) assert.ok(!source.includes(text), `${text} in ${file}`);
-    for (const match of source.matchAll(/(?:from|import)\s*(?:\()?['"]([^'"]+)['"]/g)) {
-      assert.ok(match[1].startsWith('node:') || match[1].startsWith('./') || match[1].startsWith('../'), match[1]);
+    // import / export の文の指定子だけを見る（'--from' のような文字列は対象外）
+    const specifiers = /^\s*(?:import\s+['"]([^'"]+)['"]|(?:import|export)\b[^\n]*?\bfrom\s+['"]([^'"]+)['"]|\}\s*from\s+['"]([^'"]+)['"])|\bimport\(\s*['"]([^'"]+)['"]/gm;
+    let checked = 0;
+    for (const match of source.matchAll(specifiers)) {
+      const specifier = match[1] || match[2] || match[3] || match[4];
+      assert.ok(specifier.startsWith('node:') || specifier.startsWith('./') || specifier.startsWith('../'), specifier);
+      checked += 1;
     }
+    assert.ok(checked > 0, `import が見つからない: ${file}`);
   }
+});
+
+test('migrate in-place documents and assets with approval and links', (t) => {
+  const ctx = setup(t, { initialPush: true });
+  write(path.join(ctx.wiki, 'docs/auth/PROJ-12-token.md'), '# トークン更新\n\n[画像](../../img/a.png)\n[他](../other.md)\n\n既存の説明です。\n'.repeat(1) +
+    '背景を詳しく残します。\n'.repeat(12));
+  write(path.join(ctx.wiki, 'docs/other.md'), '# Other\n');
+  write(path.join(ctx.wiki, 'img/a.png'), Buffer.from([0, 1, 2, 3]));
+  write(path.join(ctx.wiki, 'INDEX.md'), '# 手書きの目次\n');
+  write(path.join(ctx.wiki, 'AGENTS.md'), '# 古い指示\n');
+  write(path.join(ctx.wiki, 'README.md'), '# Wiki\n');
+  git(ctx.wiki, ['add', '-A'], ctx.env);
+  git(ctx.wiki, ['commit', '-m', 'existing notes'], ctx.env);
+  git(ctx.wiki, ['push'], ctx.env);
+
+  const scanned = invoke(ctx.wiki, ctx.env, ['migrate', 'scan']);
+  assert.equal(scanned.status, 0, JSON.stringify(scanned.json));
+  const plan = JSON.parse(fs.readFileSync(path.join(ctx.wiki, '.wiki-ops/migration/plan.json'), 'utf8'));
+  const token = plan.entries.find((entry) => entry.from === 'docs/auth/PROJ-12-token.md');
+  assert.equal(token.ticket, 'PROJ-12');
+  assert.equal(token.action, 'move');
+  assert.equal(token.to, 'knowledge/research/PROJ-12-token.md');
+  assert.equal(plan.entries.find((entry) => entry.from === 'INDEX.md').to, 'knowledge/req/legacy-index.md');
+  assert.equal(plan.entries.find((entry) => entry.from === 'INDEX.md').status, 'archived');
+  assert.equal(plan.entries.find((entry) => entry.from === 'AGENTS.md').to, 'knowledge/req/legacy-agents.md');
+  assert.equal(plan.entries.find((entry) => entry.from === 'README.md').action, 'keep');
+  assert.equal(plan.entries.find((entry) => entry.from === 'img/a.png').action, 'keep');
+
+  const beforeHead = git(ctx.wiki, ['rev-parse', 'HEAD'], ctx.env);
+  const mismatch = invoke(ctx.wiki, ctx.env, ['migrate', 'apply', '--approve', '000000000000']);
+  assert.equal(mismatch.json.status, 'APPROVAL_MISMATCH');
+  assert.equal(git(ctx.wiki, ['rev-parse', 'HEAD'], ctx.env), beforeHead);
+  assert.ok(fs.existsSync(path.join(ctx.wiki, token.from)));
+
+  const applied = invoke(ctx.wiki, ctx.env, ['migrate', 'apply', '--approve', scanned.json.approveCode]);
+  assert.equal(applied.status, 0, JSON.stringify(applied.json));
+  assert.equal(applied.json.status, 'APPLIED');
+  assert.match(git(ctx.wiki, ['show', '--stat', '-M', 'HEAD'], ctx.env), /\{docs\/auth => knowledge\/research\}/);
+  assert.match(git(ctx.wiki, ['tag', '--list', 'migrate-backup/*'], ctx.env), /migrate-backup\//);
+  const migrated = fs.readFileSync(path.join(ctx.wiki, token.to), 'utf8');
+  assert.match(migrated, /title: トークン更新/);
+  assert.match(migrated, /ticket: PROJ-12/);
+  assert.match(migrated, /\[画像\]\(\.\.\/\.\.\/img\/a\.png\)/);
+  assert.match(migrated, /\[他\]\(other\.md\)/);
+  assert.ok(fs.existsSync(path.join(ctx.wiki, 'tickets/PROJ-12.md')));
+  assert.match(fs.readFileSync(path.join(ctx.wiki, 'INDEX.md'), 'utf8'), /^<!-- AUTO-GEN:/);
+  assert.equal(invoke(ctx.wiki, ctx.env, ['validate']).status, 0);
+  assert.equal(invoke(ctx.wiki, ctx.env, ['sync', '--push', '-m', 'migrate follow-up']).json.status, 'PUSHED');
+});
+
+test('migrate an external git source converts wikilinks and preserves source', (t) => {
+  const ctx = setup(t, { initialPush: true });
+  const notes = path.join(ctx.base, 'tanaka-notes');
+  fs.mkdirSync(notes);
+  git(notes, ['init'], ctx.env);
+  write(path.join(notes, '設計メモ.md'), '# 設計\n\n[[用語集]]\n![[pic.png]]\n[[無いノート]]\n');
+  write(path.join(notes, '用語集.md'), '# 用語集\n\n説明\n');
+  write(path.join(notes, 'pic.png'), Buffer.from([9, 8, 7]));
+  write(path.join(notes, 'nested.md'), '---\ntitle: Nested\nmeta:\n  a: 1\n---\n\n# Nested\n\n本文\n');
+  const secret = 'gh' + 'p_' + 'z'.repeat(36);
+  write(path.join(notes, 'secret.md'), `# Secret\n\n${secret}\n`);
+  git(notes, ['add', '-A'], ctx.env);
+  git(notes, ['commit', '-m', 'notes'], ctx.env);
+  const snapshot = (root) => {
+    const values = [];
+    const visit = (dir) => {
+      for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (item.name === '.git') continue;
+        const filename = path.join(dir, item.name);
+        if (item.isDirectory()) visit(filename);
+        else values.push([path.relative(root, filename), fs.readFileSync(filename).toString('hex')]);
+      }
+    };
+    visit(root);
+    return values.sort((a, b) => a[0].localeCompare(b[0]));
+  };
+  const beforeFiles = snapshot(notes);
+  const beforeStatus = git(notes, ['status', '--porcelain'], ctx.env);
+  const scanned = invoke(ctx.wiki, ctx.env, ['migrate', 'scan', '--from', notes]);
+  assert.equal(scanned.status, 0, JSON.stringify(scanned.json));
+  assert.equal(scanned.json.secretFiles, 1);
+  assert.ok(!JSON.stringify(scanned.json).includes(secret));
+  const plan = JSON.parse(fs.readFileSync(path.join(ctx.wiki, '.wiki-ops/migration/plan.json'), 'utf8'));
+  assert.ok(plan.entries.filter((entry) => entry.source === 'tanaka-notes').every((entry) => entry.action === 'copy'));
+  assert.ok(plan.entries.find((entry) => entry.from === 'secret.md').secrets.length);
+  const applied = invoke(ctx.wiki, ctx.env, ['migrate', 'apply', '--approve', scanned.json.approveCode]);
+  assert.equal(applied.status, 1, JSON.stringify(applied.json));
+  assert.equal(applied.json.status, 'APPLIED_WITH_ERRORS');
+  assert.ok(applied.json.errors.some((error) => error.code === 'SECRET'));
+  assert.equal(applied.json.wikilinksConverted, 2);
+  assert.ok(applied.json.unresolvedLinks.some((item) => item.dest === '無いノート'));
+  const design = plan.entries.find((entry) => entry.from === '設計メモ.md').to;
+  const designText = fs.readFileSync(path.join(ctx.wiki, design), 'utf8');
+  assert.match(designText, /\[用語集\]\(\S*%E7%94%A8%E8%AA%9E%E9%9B%86\.md\)/);
+  assert.match(designText, /!\[pic\.png\]\(\S*pic\.png\)/);
+  assert.match(designText, /\[\[無いノート\]\]/);
+  assert.ok(fs.existsSync(path.join(ctx.wiki, 'assets/tanaka-notes/pic.png')));
+  const nested = plan.entries.find((entry) => entry.from === 'nested.md').to;
+  const nestedText = fs.readFileSync(path.join(ctx.wiki, nested), 'utf8');
+  assert.match(nestedText, /<!-- 取り込み前の frontmatter -->/);
+  assert.match(nestedText, /meta:\n  a: 1/);
+  assert.match(nestedText, /migrated_from: "tanaka-notes:nested\.md@/);
+  assert.deepEqual(snapshot(notes), beforeFiles);
+  assert.equal(git(notes, ['status', '--porcelain'], ctx.env), beforeStatus);
+  const importedSecret = plan.entries.find((entry) => entry.from === 'secret.md').to;
+  write(path.join(ctx.wiki, importedSecret), fs.readFileSync(path.join(ctx.wiki, importedSecret), 'utf8').replace(secret, ''));
+  assert.equal(invoke(ctx.wiki, ctx.env, ['validate']).status, 0);
+});
+
+test('migrate rejects a stale plan without changing the wiki', (t) => {
+  const ctx = setup(t, { initialPush: true });
+  const source = path.join(ctx.wiki, 'docs', 'stale.md');
+  write(source, '# Stale\n\nbefore\n');
+  const scanned = invoke(ctx.wiki, ctx.env, ['migrate', 'scan']);
+  assert.equal(scanned.status, 0, JSON.stringify(scanned.json));
+  const head = git(ctx.wiki, ['rev-parse', 'HEAD'], ctx.env);
+  write(source, '# Stale\n\nafter\n');
+  const applied = invoke(ctx.wiki, ctx.env, ['migrate', 'apply', '--approve', scanned.json.approveCode]);
+  assert.equal(applied.status, 1);
+  assert.equal(applied.json.status, 'STALE_PLAN');
+  assert.equal(git(ctx.wiki, ['rev-parse', 'HEAD'], ctx.env), head);
+  assert.equal(fs.readFileSync(source, 'utf8'), '# Stale\n\nafter\n');
+  assert.ok(!fs.existsSync(path.join(ctx.wiki, 'knowledge/research/stale.md')));
+});
+
+test('migrate render reports all invalid plan fields', (t) => {
+  const ctx = setup(t);
+  write(path.join(ctx.wiki, 'docs/a.md'), '# A\n');
+  write(path.join(ctx.wiki, 'docs/b.md'), '# B\n');
+  const scanned = invoke(ctx.wiki, ctx.env, ['migrate', 'scan']);
+  assert.equal(scanned.status, 0, JSON.stringify(scanned.json));
+  const planFile = path.join(ctx.wiki, '.wiki-ops/migration/plan.json');
+  const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+  const docs = plan.entries.filter((entry) => entry.type === 'doc');
+  docs[0].to = '../outside.md';
+  docs[1].kind = 'missing-kind';
+  write(planFile, JSON.stringify(plan, null, 2) + '\n');
+  const rendered = invoke(ctx.wiki, ctx.env, ['migrate', 'render']);
+  assert.equal(rendered.status, 1);
+  assert.equal(rendered.json.status, 'INVALID_PLAN');
+  assert.equal(rendered.json.errors.length, 2, JSON.stringify(rendered.json));
+  assert.ok(rendered.json.errors.some((error) => error.code === 'PLAN_TO'));
+  assert.ok(rendered.json.errors.some((error) => error.code === 'PLAN_KIND'));
+});
+
+test('migrate reports duplicate titles for later merge', (t) => {
+  const ctx = setup(t, { initialPush: true });
+  write(path.join(ctx.wiki, 'docs/wiki-copy.md'), '# 同じ題\n\nwiki body\n');
+  const notes = path.join(ctx.base, 'same-title');
+  fs.mkdirSync(notes);
+  write(path.join(notes, 'external-copy.md'), '# 同じ題\n\nexternal body\n');
+  const scanned = invoke(ctx.wiki, ctx.env, ['migrate', 'scan', '--from', notes]);
+  assert.equal(scanned.status, 0, JSON.stringify(scanned.json));
+  const plan = JSON.parse(fs.readFileSync(path.join(ctx.wiki, '.wiki-ops/migration/plan.json'), 'utf8'));
+  const duplicate = plan.entries.find((entry) => entry.from === 'external-copy.md');
+  assert.equal(duplicate.duplicateOf, 'knowledge/research/wiki-copy.md');
+  const applied = invoke(ctx.wiki, ctx.env, ['migrate', 'apply', '--approve', scanned.json.approveCode]);
+  assert.equal(applied.status, 0, JSON.stringify(applied.json));
+  assert.deepEqual(applied.json.pendingMerges, [{ file: duplicate.to, into: duplicate.duplicateOf }]);
+});
+
+test('migrate keeps source traversal and destination writes inside their roots', async (t) => {
+  const { safeCopyFile } = await import('../scripts/lib/paths.mjs?migrate-safe');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wiki-migrate-safe-'));
+  const outside = path.join(path.dirname(root), 'outside-copy.bin');
+  t.after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { force: true });
+  });
+  const source = path.join(root, 'source.bin');
+  write(source, 'source');
+  assert.throws(() => safeCopyFile(root, source, '../outside-copy.bin'));
+  assert.equal(fs.existsSync(outside), false);
+});
+
+test('migrate rewrites the destination even when the link text is the same path, with CRLF and emoji', (t) => {
+  const ctx = setup(t, { initialPush: true });
+  fs.mkdirSync(path.join(ctx.wiki, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(ctx.wiki, 'docs/same.md'),
+    '# Same\r\n\r\n`🔥` [../img/b.png](../img/b.png) と [other](other.md)\r\n', 'utf8');
+  write(path.join(ctx.wiki, 'docs/other.md'), '# Other\n');
+  write(path.join(ctx.wiki, 'img/b.png'), 'png');
+  const scanned = invoke(ctx.wiki, ctx.env, ['migrate', 'scan']);
+  assert.equal(scanned.status, 0, JSON.stringify(scanned.json));
+  const applied = invoke(ctx.wiki, ctx.env, ['migrate', 'apply', '--approve', scanned.json.approveCode]);
+  assert.equal(applied.json.status, 'APPLIED', JSON.stringify(applied.json));
+  const text = fs.readFileSync(path.join(ctx.wiki, 'knowledge/research/same.md'), 'utf8');
+  assert.match(text, /`🔥` \[\.\.\/img\/b\.png\]\(\.\.\/\.\.\/img\/b\.png\) と \[other\]\(other\.md\)/);
+  assert.equal(invoke(ctx.wiki, ctx.env, ['validate']).status, 0);
+});
+
+test('migrate rejects a plan whose in-place source is not the wiki root', (t) => {
+  const ctx = setup(t);
+  write(path.join(ctx.wiki, 'docs/a.md'), '# A\n');
+  const outside = path.join(ctx.base, 'elsewhere');
+  write(path.join(outside, 'docs/a.md'), '# A\n');
+  const scanned = invoke(ctx.wiki, ctx.env, ['migrate', 'scan']);
+  assert.equal(scanned.status, 0, JSON.stringify(scanned.json));
+  const planFile = path.join(ctx.wiki, '.wiki-ops/migration/plan.json');
+  const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'));
+  plan.sources[0].path = outside.split(path.sep).join('/');
+  write(planFile, JSON.stringify(plan, null, 2) + '\n');
+  const rendered = invoke(ctx.wiki, ctx.env, ['migrate', 'render']);
+  assert.equal(rendered.json.status, 'INVALID_PLAN');
+  assert.ok(rendered.json.errors.some((error) => error.code === 'PLAN_SOURCE'));
+  const applied = invoke(ctx.wiki, ctx.env, ['migrate', 'apply', '--approve', 'x']);
+  assert.equal(applied.json.status, 'INVALID_PLAN');
+  assert.ok(fs.existsSync(path.join(outside, 'docs/a.md')));
 });

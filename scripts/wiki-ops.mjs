@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { serializeFrontmatter } from './lib/frontmatter.mjs';
 import { build } from './lib/index-builder.mjs';
 import { git, syncPull, syncPush } from './lib/git.mjs';
+import { applyMigration, renderMigration, scanMigration } from './lib/migrate.mjs';
 import {
   findRoot,
   loadConfig,
@@ -21,6 +22,7 @@ import { checkStale, collectDocuments } from './lib/stale-checker.mjs';
 import { validate } from './lib/validate.mjs';
 
 const scriptFile = fileURLToPath(import.meta.url);
+const FROM_OPTION = '--from';
 const usage = `使い方:
   node wiki-ops.mjs validate [--root <path>] [--json]
   node wiki-ops.mjs build [--check] [--root <path>] [--dev-repo <path>] [--json]
@@ -29,6 +31,9 @@ const usage = `使い方:
   node wiki-ops.mjs sync --push -m <msg> [--max-retries <n>] [--abort-on-conflict] [--root <path>] [--json]
   node wiki-ops.mjs new --ticket <ID> --kind <kind> --title <title> [--slug <slug>] [--member <name>] [--ref <path>]... [--root <path>] [--json]
   node wiki-ops.mjs refs <path>... [--root <path>] [--dev-repo <path>] [--json]
+  node wiki-ops.mjs migrate scan [--from <dir>]... [--root <path>] [--json]
+  node wiki-ops.mjs migrate render [--root <path>] [--json]
+  node wiki-ops.mjs migrate apply --approve <code> [--root <path>] [--json]
 `;
 
 class CliError extends Error {
@@ -57,6 +62,8 @@ function parseArgs(argv) {
     slug: undefined,
     member: undefined,
     message: undefined,
+    approve: undefined,
+    froms: [],
     refs: [],
     positionals: [],
   };
@@ -70,6 +77,8 @@ function parseArgs(argv) {
     ['--member', 'member'],
     ['--max-retries', 'maxRetries'],
     ['--ref', 'ref'],
+    [FROM_OPTION, 'froms'],
+    ['--approve', 'approve'],
     ['-m', 'message'],
   ]);
   const flags = new Map([
@@ -90,6 +99,7 @@ function parseArgs(argv) {
       const value = argv[index + 1];
       index += 1;
       if (key === 'ref') parsed.refs.push(value);
+      else if (key === 'froms') parsed.froms.push(value);
       else parsed[key] = value;
     } else if (flags.has(arg)) {
       parsed[flags.get(arg)] = true;
@@ -151,7 +161,7 @@ function printHuman(result) {
 }
 
 function enforceShape(parsed) {
-  const commonAllowedPositionals = new Set(['refs']);
+  const commonAllowedPositionals = new Set(['refs', 'migrate']);
   if (!commonAllowedPositionals.has(parsed.command) && parsed.positionals.length) {
     throw new CliError('不要な位置引数があります');
   }
@@ -169,6 +179,19 @@ function enforceShape(parsed) {
     if (!parsed.ticket || !parsed.kind || !parsed.title) throw new CliError('new には --ticket --kind --title が必要です');
   } else if (parsed.command === 'refs') {
     if (!parsed.positionals.length) throw new CliError('refs には path が必要です');
+  } else if (parsed.command === 'migrate') {
+    if (parsed.positionals.length !== 1 || !['scan', 'render', 'apply'].includes(parsed.positionals[0])) {
+      throw new CliError('migrate には scan / render / apply のいずれかが必要です');
+    }
+    const subcommand = parsed.positionals[0];
+    if (subcommand !== 'scan' && parsed.froms.length) throw new CliError(`migrate ${subcommand} に ${FROM_OPTION} は使えません`);
+    if (subcommand !== 'apply' && parsed.approve) throw new CliError(`migrate ${subcommand} に --approve は使えません`);
+    if (subcommand === 'apply' && !parsed.approve) throw new CliError('migrate apply には --approve が必要です');
+    if (parsed.check || parsed.pull || parsed.push || parsed.noBuild || parsed.abortOnConflict ||
+        parsed.ticket || parsed.kind || parsed.title || parsed.slug || parsed.member || parsed.message ||
+        parsed.devRepo || parsed.refs.length) {
+      throw new CliError(`migrate ${subcommand} に使えないオプションがあります`);
+    }
   } else {
     throw new CliError('不明なコマンドです');
   }
@@ -328,6 +351,19 @@ async function runCommand(parsed) {
     const { exitCode, ...fields } = result;
     fields.warnings = [...(fields.warnings || []), ...resolution.warnings];
     return { exitCode, result: { ...base, ok: exitCode === 0, errors: [], warnings: [], ...fields } };
+  }
+  if (parsed.command === 'migrate') {
+    const subcommand = parsed.positionals[0];
+    let migrated;
+    try {
+      if (subcommand === 'scan') migrated = await scanMigration(root, config, parsed.froms);
+      else if (subcommand === 'render') migrated = renderMigration(root, config);
+      else migrated = await applyMigration(root, config, local, parsed.approve);
+    } catch (error) {
+      throw new CliError(error.message, 2, 'MIGRATE_SOURCE');
+    }
+    const { exitCode, ...fields } = migrated;
+    return { exitCode, result: { ...base, ...fields } };
   }
   throw new CliError('不明なコマンドです');
 }
