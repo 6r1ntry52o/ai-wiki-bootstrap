@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { doctor } from './lib/doctor.mjs';
 import { serializeFrontmatter } from './lib/frontmatter.mjs';
 import { build } from './lib/index-builder.mjs';
 import { git, syncPull, syncPush } from './lib/git.mjs';
@@ -24,6 +25,7 @@ import { validate } from './lib/validate.mjs';
 const scriptFile = fileURLToPath(import.meta.url);
 const FROM_OPTION = '--from';
 const usage = `使い方:
+  node wiki-ops.mjs doctor [--root <path>] [--dev-repo <path>] [--personal <path>]... [--json]
   node wiki-ops.mjs validate [--root <path>] [--json]
   node wiki-ops.mjs build [--check] [--root <path>] [--dev-repo <path>] [--json]
   node wiki-ops.mjs check-stale [--root <path>] [--dev-repo <path>] [--json]
@@ -63,6 +65,7 @@ function parseArgs(argv) {
     member: undefined,
     message: undefined,
     approve: undefined,
+    personalPaths: [],
     froms: [],
     refs: [],
     positionals: [],
@@ -79,6 +82,7 @@ function parseArgs(argv) {
     ['--ref', 'ref'],
     [FROM_OPTION, 'froms'],
     ['--approve', 'approve'],
+    ['--personal', 'personal'],
     ['-m', 'message'],
   ]);
   const flags = new Map([
@@ -99,6 +103,7 @@ function parseArgs(argv) {
       const value = argv[index + 1];
       index += 1;
       if (key === 'ref') parsed.refs.push(value);
+      else if (key === 'personal') parsed.personalPaths.push(value);
       else if (key === 'froms') parsed.froms.push(value);
       else parsed[key] = value;
     } else if (flags.has(arg)) {
@@ -146,6 +151,13 @@ function printJson(result) {
 function printHuman(result) {
   const state = result.status || (result.ok ? 'OK' : 'ERROR');
   process.stdout.write(`${state}\n`);
+  if (result.command === 'doctor') {
+    for (const check of result.checks || []) {
+      const marker = check.ok ? '✓' : check.level === 'warning' ? '!' : '✗';
+      process.stdout.write(`${marker} ${check.id} ${check.message}\n`);
+    }
+    return;
+  }
   for (const error of result.errors || []) {
     const location = error.file ? ` ${error.file}${error.line ? `:${error.line}` : ''}` : '';
     process.stdout.write(`エラー ${error.code}${location}: ${error.message}\n`);
@@ -165,7 +177,16 @@ function enforceShape(parsed) {
   if (!commonAllowedPositionals.has(parsed.command) && parsed.positionals.length) {
     throw new CliError('不要な位置引数があります');
   }
-  if (parsed.command === 'validate') {
+  if (parsed.command !== 'doctor' && parsed.personalPaths.length) {
+    throw new CliError('--personal は doctor にだけ指定できます');
+  }
+  if (parsed.command === 'doctor') {
+    if (parsed.check || parsed.pull || parsed.push || parsed.noBuild || parsed.abortOnConflict ||
+        parsed.maxRetries !== 3 || parsed.ticket || parsed.kind || parsed.title || parsed.slug ||
+        parsed.member || parsed.message || parsed.approve || parsed.froms.length || parsed.refs.length) {
+      throw new CliError('doctor に使えないオプションがあります');
+    }
+  } else if (parsed.command === 'validate') {
     if (parsed.check || parsed.pull || parsed.push || parsed.noBuild) throw new CliError('validate に使えないオプションがあります');
   } else if (parsed.command === 'build') {
     if (parsed.pull || parsed.push || parsed.noBuild || parsed.message) throw new CliError('build に使えないオプションがあります');
@@ -249,6 +270,16 @@ function nextInboxPath(root, member, ticket, slug) {
 
 async function runCommand(parsed) {
   const root = findRoot(parsed.root, scriptFile, process.cwd());
+  if (parsed.command === 'doctor') {
+    if (!root || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+      throw new CliError('wiki root が見つかりません', 2, 'ROOT_NOT_FOUND');
+    }
+    // 展開前の ASSET/scripts/ から呼ばれたときだけ ASSET を渡す（展開後は .wiki-ops/ の中にある）
+    const scriptDir = path.dirname(scriptFile);
+    const assetDir = path.basename(scriptDir) === 'scripts' ? path.dirname(scriptDir) : undefined;
+    const result = doctor(root, { ...parsed, cwd: process.cwd(), assetDir });
+    return { exitCode: result.errors.length ? 1 : 0, result: { command: 'doctor', ...result } };
+  }
   if (!root || !fs.existsSync(path.join(root, '.wiki-ops', 'config.json'))) {
     throw new CliError('wiki root が見つかりません（.wiki-ops/config.json）', 2, 'ROOT_NOT_FOUND');
   }

@@ -69,9 +69,13 @@ ${body}
 }
 
 function invoke(wiki, env, args) {
+  return invokeScript(path.join(wiki, '.wiki-ops', 'wiki-ops.mjs'), wiki, env, args);
+}
+
+function invokeScript(script, cwd, env, args) {
   try {
-    const stdout = execFileSync(process.execPath, [path.join(wiki, '.wiki-ops', 'wiki-ops.mjs'), ...args, '--json'], {
-      cwd: wiki,
+    const stdout = execFileSync(process.execPath, [script, ...args, '--json'], {
+      cwd,
       env,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -126,6 +130,13 @@ function setup(t, { initialPush = false } = {}) {
 
 function cloneB(ctx) {
   return initClone(ctx.base, ctx.remote, 'wiki-b', ctx.env);
+}
+
+function createVault(base, name = 'vault') {
+  const vault = path.join(base, name);
+  fs.mkdirSync(path.join(vault, '.obsidian'), { recursive: true });
+  write(path.join(vault, '.github', 'agents', 'dev.agent.md'), '# Personal agent\n');
+  return vault;
 }
 
 test('frontmatter parses scalar and list forms with CRLF and reports missing', async (t) => {
@@ -640,4 +651,115 @@ test('migrate rejects a plan whose in-place source is not the wiki root', (t) =>
   const applied = invoke(ctx.wiki, ctx.env, ['migrate', 'apply', '--approve', 'x']);
   assert.equal(applied.json.status, 'INVALID_PLAN');
   assert.ok(fs.existsSync(path.join(outside, 'docs/a.md')));
+});
+
+test('doctor accepts an installed wiki separated from dev and personal vault paths', (t) => {
+  const ctx = setup(t);
+  const vault = createVault(ctx.base);
+  write(path.join(ctx.wiki, '.wiki-ops', 'local.json'), `${JSON.stringify({
+    devRepoPath: ctx.dev,
+    personalPaths: [vault],
+  }, null, 2)}\n`);
+
+  const result = invoke(ctx.wiki, ctx.env, ['doctor']);
+  assert.equal(result.status, 0, JSON.stringify(result.json));
+  assert.equal(result.json.status, 'OK');
+  for (const id of ['ROOT_VS_PERSONAL', 'PERSONAL_HAS_NO_WIKI_OPS']) {
+    assert.equal(result.json.checks.find((check) => check.id === id).ok, true, id);
+  }
+});
+
+test('doctor rejects a personal vault containing wiki ops', (t) => {
+  const ctx = setup(t);
+  const vault = createVault(ctx.base);
+  fs.mkdirSync(path.join(vault, '.wiki-ops'));
+  write(path.join(ctx.wiki, '.wiki-ops', 'local.json'), `${JSON.stringify({
+    personalPaths: [vault],
+  }, null, 2)}\n`);
+
+  const result = invoke(ctx.wiki, ctx.env, ['doctor', '--dev-repo', ctx.dev]);
+  assert.equal(result.status, 1, JSON.stringify(result.json));
+  assert.equal(result.json.status, 'PROBLEM');
+  assert.ok(result.json.errors.some((error) => error.code === 'PERSONAL_HAS_NO_WIKI_OPS'));
+});
+
+test('doctor previews an uninstalled git repository without changing it', (t) => {
+  const ctx = setup(t);
+  const preview = initClone(ctx.base, ctx.remote, 'preview', ctx.env);
+  const vault = createVault(ctx.base);
+  const script = path.join(asset, 'scripts', 'wiki-ops.mjs');
+  const before = git(preview, ['status', '--porcelain'], ctx.env);
+
+  const result = invokeScript(script, preview, ctx.env, [
+    'doctor', '--root', preview, '--dev-repo', ctx.dev, '--personal', vault,
+  ]);
+  assert.equal(result.status, 0, JSON.stringify(result.json));
+  assert.equal(result.json.status, 'OK');
+  assert.equal(result.json.installed, false);
+  assert.equal(result.json.checks.find((check) => check.id === 'ROOT_VS_ASSET').ok, true);
+  assert.equal(git(preview, ['status', '--porcelain'], ctx.env), before);
+});
+
+test('doctor rejects the asset repository itself as the wiki root and warns on a missing personal path', (t) => {
+  const ctx = setup(t);
+  const script = path.join(asset, 'scripts', 'wiki-ops.mjs');
+  const result = invokeScript(script, asset, ctx.env, [
+    'doctor', '--root', asset, '--dev-repo', ctx.dev, '--personal', path.join(ctx.base, 'no-such-vault'),
+  ]);
+  assert.equal(result.status, 1, JSON.stringify(result.json));
+  assert.ok(result.json.errors.some((error) => error.code === 'ROOT_VS_ASSET'));
+  assert.ok(result.json.warnings.some((warning) => warning.code === 'PERSONAL_EXISTS'));
+});
+
+test('doctor rejects an Obsidian vault as the wiki root during preview', (t) => {
+  const ctx = setup(t);
+  const vault = createVault(ctx.base);
+  git(vault, ['init'], ctx.env);
+  const script = path.join(asset, 'scripts', 'wiki-ops.mjs');
+
+  const result = invokeScript(script, vault, ctx.env, [
+    'doctor', '--root', vault, '--dev-repo', ctx.dev,
+  ]);
+  assert.equal(result.status, 1, JSON.stringify(result.json));
+  assert.ok(result.json.errors.some((error) => error.code === 'ROOT_NOT_VAULT'));
+});
+
+test('doctor reports a wiki nested inside a personal vault during preview', (t) => {
+  const ctx = setup(t);
+  const vault = createVault(ctx.base);
+  const wiki = initClone(vault, ctx.remote, 'team-wiki', ctx.env);
+  const script = path.join(asset, 'scripts', 'wiki-ops.mjs');
+
+  const result = invokeScript(script, wiki, ctx.env, [
+    'doctor', '--root', wiki, '--dev-repo', ctx.dev, '--personal', vault,
+  ]);
+  assert.equal(result.status, 1, JSON.stringify(result.json));
+  assert.ok(result.json.errors.some((error) => error.code === 'ROOT_VS_PERSONAL'));
+  assert.ok(result.json.warnings.some((warning) => warning.code === 'ROOT_INSIDE_VAULT'));
+});
+
+test('doctor rejects the wiki itself as dev-repo', (t) => {
+  const ctx = setup(t);
+  const result = invoke(ctx.wiki, ctx.env, ['doctor', '--dev-repo', ctx.wiki]);
+  assert.equal(result.status, 1, JSON.stringify(result.json));
+  assert.ok(result.json.errors.some((error) => error.code === 'ROOT_VS_DEV'));
+});
+
+test('doctor reports invalid local and config files as checks', (t) => {
+  const ctx = setup(t);
+  write(path.join(ctx.wiki, '.wiki-ops', 'local.json'), `${JSON.stringify({ personalPaths: 'vault' })}\n`);
+
+  const validation = invoke(ctx.wiki, ctx.env, ['validate']);
+  assert.equal(validation.status, 2, JSON.stringify(validation.json));
+  assert.ok(validation.json.errors.some((error) => error.code === 'CONFIG_INVALID'));
+
+  const localResult = invoke(ctx.wiki, ctx.env, ['doctor', '--dev-repo', ctx.dev]);
+  assert.equal(localResult.status, 1, JSON.stringify(localResult.json));
+  assert.equal(localResult.json.status, 'PROBLEM');
+  assert.ok(localResult.json.errors.some((error) => error.code === 'LOCAL_OK'));
+
+  write(path.join(ctx.wiki, '.wiki-ops', 'config.json'), '{"schemaVersion":2}\n');
+  const configResult = invoke(ctx.wiki, ctx.env, ['doctor', '--dev-repo', ctx.dev]);
+  assert.equal(configResult.status, 1, JSON.stringify(configResult.json));
+  assert.ok(configResult.json.errors.some((error) => error.code === 'CONFIG_OK'));
 });

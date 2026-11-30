@@ -1,0 +1,8 @@
+<!-- ai-wiki-bootstrap: {{DEV_REPO_NAME}} のノウハウ Wiki への道案内（ここから） -->
+## チームのノウハウ Wiki（{{DEV_REPO_NAME}}）
+
+- ワークスペースに `{{WIKI_PATH}}` があるとき、{{DEV_REPO_NAME}} の開発の仕事を始める前に `{{WIKI_PATH}}/AGENTS.md` を読み、その運用（`.wiki-ops/PROTOCOL.md`）に従う。{{DEV_REPO_NAME}} の仕事では、Wiki の運用がこのエージェントの記録の決まりより先。
+- {{DEV_REPO_NAME}} について調べたこと・決めたことのうち、チームで共有してよいものは Wiki に書く（`node {{WIKI_PATH}}/.wiki-ops/wiki-ops.mjs new …`）。この Vault には写しを作らない（要るならチケット ID と Wiki の文書の題だけ書く）。
+- 個人のメモ・感想・TODO は、今までどおりこの Vault の決まりで書く。Vault の中身を Wiki へ写すときは、共有してよいかユーザーに確かめてから。
+- Wiki の Git 操作は `wiki-ops sync` だけでする。Wiki のファイルを Vault に、Vault のファイルを Wiki に置かない。
+<!-- ai-wiki-bootstrap: ここまで -->

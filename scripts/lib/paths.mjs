@@ -11,25 +11,27 @@ function normalizeText(text) {
   return normalized.replace(/\n*$/, '') + '\n';
 }
 
+function canonicalPath(value) {
+  let resolved;
+  try {
+    resolved = fs.realpathSync.native(value);
+  } catch {
+    resolved = path.resolve(value);
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 export function rel(root, target) {
   return path.relative(root, target).split(path.sep).join('/');
 }
 
 export function samePath(a, b) {
-  const canonical = (value) => {
-    try {
-      return fs.realpathSync.native(value);
-    } catch {
-      return path.resolve(value);
-    }
-  };
-  let left = canonical(a);
-  let right = canonical(b);
-  if (process.platform === 'win32') {
-    left = left.toLowerCase();
-    right = right.toLowerCase();
-  }
-  return left === right;
+  return canonicalPath(a) === canonicalPath(b);
+}
+
+export function isWithin(parent, child) {
+  const relative = path.relative(canonicalPath(parent), canonicalPath(child));
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 export function isInside(root, target) {
@@ -157,6 +159,11 @@ export function loadLocal(root) {
   if (local.devRepoPath !== undefined && typeof local.devRepoPath !== 'string') {
     throw new Error('local.json の devRepoPath は文字列が必要です');
   }
+  if (local.personalPaths !== undefined &&
+      (!Array.isArray(local.personalPaths) ||
+       local.personalPaths.some((item) => typeof item !== 'string'))) {
+    throw new Error('local.json の personalPaths は文字列の配列が必要です');
+  }
   return local;
 }
 
@@ -189,7 +196,7 @@ export function resolveDevRepo(root, config, local = {}, options = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
     const resolved = path.resolve(top);
-    if (samePath(resolved, root)) throw new Error('wiki root と同じです');
+    if (!options.allowSameRoot && samePath(resolved, root)) throw new Error('wiki root と同じです');
     return resolved;
   } catch (error) {
     throw new Error(`dev-repo を解決できません: ${candidate}${error.message ? ` (${error.message.split('\n')[0]})` : ''}`);
