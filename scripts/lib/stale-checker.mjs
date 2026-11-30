@@ -68,7 +68,7 @@ export async function checkStale(root, config, devRepo, documents, runGit) {
   }).stdout.replace(/\r\n?/g, '\n').split('\n').filter(Boolean);
   const existing = new Set();
   checked.forEach((line, index) => {
-    if (!line.endsWith(' missing')) existing.add(hashes[index]);
+    if (/^[0-9a-f]{40,64} commit \d+$/.test(line)) existing.add(hashes[index]);
   });
   const changed = new Map();
   for (const hash of hashes) {

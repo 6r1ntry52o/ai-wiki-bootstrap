@@ -15,6 +15,23 @@ export function rel(root, target) {
   return path.relative(root, target).split(path.sep).join('/');
 }
 
+export function samePath(a, b) {
+  const canonical = (value) => {
+    try {
+      return fs.realpathSync.native(value);
+    } catch {
+      return path.resolve(value);
+    }
+  };
+  let left = canonical(a);
+  let right = canonical(b);
+  if (process.platform === 'win32') {
+    left = left.toLowerCase();
+    right = right.toLowerCase();
+  }
+  return left === right;
+}
+
 export function isInside(root, target) {
   const relative = path.relative(path.resolve(root), path.resolve(target));
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
@@ -164,7 +181,7 @@ export function resolveDevRepo(root, config, local = {}, options = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
     const resolved = path.resolve(top);
-    if (resolved === path.resolve(root)) throw new Error('wiki root と同じです');
+    if (samePath(resolved, root)) throw new Error('wiki root と同じです');
     return resolved;
   } catch (error) {
     throw new Error(`dev-repo を解決できません: ${candidate}${error.message ? ` (${error.message.split('\n')[0]})` : ''}`);

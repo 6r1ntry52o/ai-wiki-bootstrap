@@ -6,7 +6,6 @@ import { validateDocument } from './frontmatter.mjs';
 import { git } from './git.mjs';
 import {
   compareCodePoints,
-  isInside,
   listMarkdown,
   normalizeText,
   rel,
@@ -89,7 +88,10 @@ function activeDocumentLine(document, base, staleByFile) {
 
 function generatedBlock(ticket, documents, hubs, config, relations, staleByFile) {
   const all = documents.filter((document) => document.valid && document.data.ticket === ticket);
-  const active = all.filter((document) => ['draft', 'active'].includes(document.data.status)).sort(documentSort);
+  // 一覧（kind ごとの見出し）と Mermaid のノードを同じ順にする
+  const active = config.kinds.flatMap((kind) => all
+    .filter((document) => document.data.kind === kind.name && ['draft', 'active'].includes(document.data.status))
+    .sort(documentSort));
   const past = all.filter((document) => ['superseded', 'archived'].includes(document.data.status)).sort(documentSort);
   const lines = [START, GENERATED_COMMENT, '## 関連ドキュメント', ''];
   if (!active.length) {
@@ -251,6 +253,7 @@ function stripGenerated(text) {
 async function loadHubs(root, config) {
   const hubs = new Map();
   const hubFiles = await listMarkdown(root, ['tickets']);
+  const existingFiles = new Set(hubFiles.map((filename) => rel(root, filename)));
   const errors = [];
   const collisionNames = new Map();
   for (const filename of hubFiles) {
@@ -266,7 +269,7 @@ async function loadHubs(root, config) {
     collisionNames.set(ticketName, ticket);
     hubs.set(ticket, { file, filename, text, data: checked.data, valid: true });
   }
-  return { hubs, errors };
+  return { hubs, errors, existingFiles };
 }
 
 function buildIndex(config, documents, hubs, relations, stale, staleChecked, gcCandidates) {
@@ -321,11 +324,12 @@ function buildIndex(config, documents, hubs, relations, stale, staleChecked, gcC
     }
     while (lines.at(-1) === '') lines.pop();
   }
-  lines.push('', '## 関連図', '```mermaid', 'graph LR');
+  lines.push('', '## 関連図');
   const diagramRows = rows.slice(0, 150);
   if (!diagramRows.length) {
-    lines.push('```', '（まだチケットがない）');
+    lines.push('（まだチケットがない）');
   } else {
+    lines.push('```mermaid', 'graph LR');
     const numbers = new Map(diagramRows.map((row, index) => [row.ticket, index]));
     for (const [index, row] of diagramRows.entries()) {
       lines.push(`  T${index}["${escapeMermaidLabel(`${row.ticket}: ${row.title}`)}"]`);
@@ -396,6 +400,14 @@ export async function build(root, config, options = {}) {
       }
       hubNames.set(hubName, ticket);
       const file = `tickets/${hubName}.md`;
+      if (loaded.existingFiles.has(file)) {
+        errors.push(issue(
+          'HUB_INVALID',
+          file,
+          'ハブの frontmatter が不正なため作り直さない。直してから build する',
+        ));
+        continue;
+      }
       const filename = path.join(root, ...file.split('/'));
       const text = makeHub(root, ticket, config);
       const checked = validateDocument(root, filename, text, config, true);

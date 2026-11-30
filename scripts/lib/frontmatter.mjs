@@ -5,7 +5,12 @@ import { rel } from './paths.mjs';
 export function parseFrontmatter(text) {
   const normalized = String(text).replace(/\r\n?/g, '\n');
   if (!normalized.startsWith('---\n')) return { error: 'FM_MISSING', data: null, body: normalized };
-  const end = normalized.indexOf('\n---\n', 4);
+  let end = normalized.indexOf('\n---\n', 4);
+  let bodyStart = end + 5;
+  if (end < 0 && normalized.endsWith('\n---')) {
+    end = normalized.length - 4;
+    bodyStart = normalized.length;
+  }
   if (end < 0) return { error: 'FM_PARSE', data: null, body: normalized, line: 1 };
   const raw = normalized.slice(4, end);
   const lines = raw.split('\n');
@@ -17,10 +22,10 @@ export function parseFrontmatter(text) {
     if (/^\s*#/.test(line) || line.trim() === '') {
       continue;
     }
-    const listMatch = line.match(/^  -\s*(.*)$/);
+    const listMatch = line.match(/^\s*-(?:\s+(.*))?$/);
     if (listMatch) {
       if (!currentList) return { error: 'FM_PARSE', data: null, body: normalized, line: lineNumber };
-      const parsed = parseScalar(listMatch[1], lineNumber);
+      const parsed = parseScalar(listMatch[1] || '', lineNumber);
       if (parsed.error) return parsed;
       currentList.push(parsed.value);
       continue;
@@ -55,7 +60,7 @@ export function parseFrontmatter(text) {
       data[key] = parsed.value;
     }
   }
-  return { data, body: normalized.slice(end + 5), raw, error: null };
+  return { data, body: normalized.slice(bodyStart), raw, error: null };
 }
 
 function splitInlineList(value) {
@@ -89,7 +94,7 @@ function splitInlineList(value) {
 }
 
 function parseScalar(input, line) {
-  const value = String(input).trim();
+  let value = String(input).trim();
   if (value.startsWith("'")) {
     if (!value.endsWith("'") || value.length < 2) return { error: 'FM_PARSE', data: null, line };
     return { value: value.slice(1, -1) };
@@ -110,13 +115,14 @@ function parseScalar(input, line) {
     }
     return { error: 'FM_PARSE', data: null, line };
   }
-  if (value.includes('"') || value.includes("'")) return { error: 'FM_PARSE', data: null, line };
+  if (!value.startsWith('#')) value = value.replace(/\s+#.*$/, '').trimEnd();
   return { value };
 }
 
 export function yamlValue(value) {
   const text = String(value);
-  if (text === '' || /^\s|\s$/.test(text) || /^[#:[\]{}&,*!|>'"%@`]/.test(text) || text.includes(':')) {
+  if (text === '' || /^\s|\s$/.test(text) || /^[#:[\]{}&,*!|>'"%@`]/.test(text) ||
+      /^[-?] /.test(text) || text.includes(':') || text.includes(' #')) {
     return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   }
   return text;

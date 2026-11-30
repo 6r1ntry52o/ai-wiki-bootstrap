@@ -72,6 +72,7 @@
    ```json
    { "member": "<10 の答え>", "devRepoPath": "<DEV の絶対パス>" }
    ```
+   パスは Windows でも `/` 区切りで書く（例 `C:/work/my-product`）。`\` のままだと JSON として読めない。
 
 ## 4. 検証して最初の push をする
 

@@ -153,7 +153,7 @@ sequenceDiagram
 ## このリポジトリを直すとき
 
 ```
-node --test tests/
+node --test tests/wiki-ops.test.mjs
 ```
 
 テストは一時フォルダに bare リポジトリと 2 つの clone を作り、同時の push・衝突と退避・鮮度検知を確かめる。

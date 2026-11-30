@@ -85,8 +85,9 @@ function markerIssues(root, filename, text) {
   const file = rel(root, filename);
   const issues = [];
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const hasEdgeMarker = lines.some((line) => /^<<<<<<< /.test(line) || /^>>>>>>> /.test(line));
   lines.forEach((line, index) => {
-    if (/^<<<<<<< /.test(line) || line === '=======' || /^>>>>>>> /.test(line)) {
+    if (/^<<<<<<< /.test(line) || /^>>>>>>> /.test(line) || (line === '=======' && hasEdgeMarker)) {
       issues.push(issue('CONFLICT_MARKER', file, 'コンフリクトの印が残っています', index + 1));
     }
   });
@@ -117,6 +118,9 @@ export async function validate(root, config) {
     const checked = validateDocument(root, filename, text, config, true);
     errors.push(...checked.errors);
     warnings.push(...checked.warnings);
+    const links = await inspectLinks(root, filename, text);
+    errors.push(...links.errors);
+    warnings.push(...links.warnings);
     const lines = text.split('\n');
     const starts = lines.flatMap((line, index) => line === '<!-- AUTO-GEN:START -->' ? [index] : []);
     const ends = lines.flatMap((line, index) => line === '<!-- AUTO-GEN:END -->' ? [index] : []);

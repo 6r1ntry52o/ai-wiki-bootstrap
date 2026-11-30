@@ -4,11 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseFrontmatter, serializeFrontmatter } from './lib/frontmatter.mjs';
+import { serializeFrontmatter } from './lib/frontmatter.mjs';
 import { build } from './lib/index-builder.mjs';
 import { git, syncPull, syncPush } from './lib/git.mjs';
 import {
-  compareCodePoints,
   findRoot,
   loadConfig,
   loadLocal,
@@ -272,7 +271,7 @@ async function runCommand(parsed) {
     return { exitCode: 0, result: { ...base, status: 'OK', ok: true, errors: [], warnings: [], ...result } };
   }
   if (parsed.command === 'new') {
-    if (!new RegExp(config.ticket.pattern).test(parsed.ticket)) {
+    if (parsed.ticket !== 'GLOBAL' && !new RegExp(config.ticket.pattern).test(parsed.ticket)) {
       throw new CliError('チケット ID が設定の形式に一致しません');
     }
     if (!config.kinds.some((kind) => kind.name === parsed.kind)) throw new CliError('kind が設定にありません');

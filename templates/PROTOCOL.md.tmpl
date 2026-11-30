@@ -14,6 +14,8 @@
 { "member": "<英小文字・数字・._- のメンバー名>", "devRepoPath": "<dev-repo の絶対パス>" }
 ```
 
+パスは Windows でも `/` 区切りで書く（例 `C:/work/my-product`）。`\` のままだと JSON として読めない。
+
 ## 1. セッションの始め
 
 1. `wiki-ops sync --pull --json`。`CONFLICT` / `STASH_CONFLICT` なら §5。
@@ -68,6 +70,8 @@ refs:
 | `author` | | メンバー名 |
 | `updated_at` | ✅ | 最後に直した日（`YYYY-MM-DD`）。直したら更新する |
 | `refs` | | 参照した dev-repo のファイル（`パス@コミットハッシュ`・パスは dev-repo のルートから `/` 区切り） |
+
+値に `: `・` #` を含むとき、または `#`・`"`・`'` で始まるときは `"…"` で囲む（` #` から後ろはコメントとして捨てられる）。
 
 kind（置き場所は `knowledge/<kind>/`）:
 

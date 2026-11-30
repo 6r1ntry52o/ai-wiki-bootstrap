@@ -3,14 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
-import { safeRemove, safeWriteFile } from './paths.mjs';
+import { safeRemove, safeWriteFile, samePath } from './paths.mjs';
 
 const counts = new Map();
 
 function invoke(cwd, args, options = {}) {
   const key = path.resolve(cwd);
   counts.set(key, (counts.get(key) || 0) + 1);
-  const network = args[0] === 'fetch' || args[0] === 'push';
+  const network = args[0] === 'fetch' || args[0] === 'push' || args[0] === 'ls-remote';
   try {
     const stdout = execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
       cwd,
@@ -55,7 +55,7 @@ export function stripAuto(text) {
   const start = lines.indexOf('<!-- AUTO-GEN:START -->');
   const end = lines.indexOf('<!-- AUTO-GEN:END -->', start + 1);
   if (start < 0 || end < 0) return normalized;
-  lines.splice(start, end - start + 1);
+  lines.splice(start + 1, end - start - 1);
   return lines.join('\n');
 }
 
@@ -116,7 +116,7 @@ export async function checkSyncState(root, config) {
   const errors = [];
   try {
     const top = git(root, ['rev-parse', '--show-toplevel']).stdout.trim();
-    if (path.resolve(top) !== path.resolve(root)) errors.push('wiki root は Git 作業ツリーのトップである必要があります');
+    if (!samePath(top, root)) errors.push('wiki root は Git 作業ツリーのトップである必要があります');
   } catch {
     errors.push('wiki root が Git リポジトリではありません');
   }
@@ -177,20 +177,63 @@ function hasRebase(root) {
   return false;
 }
 
+function stagedHasChanges(root) {
+  try {
+    git(root, ['diff', '--cached', '--quiet']);
+    return false;
+  } catch (error) {
+    if (error.status === 1) return true;
+    throw error;
+  }
+}
+
 function finishGeneratedRebase(root) {
-  while (true) {
+  for (let iteration = 0; iteration < 100; iteration += 1) {
+    if (!hasRebase(root)) return { ok: true, semantic: [] };
     const unmerged = unmergedPaths(root);
     if (unmerged.length) {
       const result = resolveGeneratedConflicts(root, unmerged);
-      if (result.semantic.length) return { ok: false, conflicts: result.semantic };
+      if (result.semantic.length) return { ok: false, semantic: result.semantic };
     }
+    let continueError = null;
     try {
       git(root, ['-c', 'core.editor=true', 'rebase', '--continue']);
     } catch (error) {
-      if (!hasRebase(root)) throw error;
-      continue;
+      continueError = error;
     }
-    if (!hasRebase(root)) return { ok: true, conflicts: [] };
+    if (!hasRebase(root)) return { ok: true, semantic: [] };
+    if (continueError) {
+      if (unmergedPaths(root).length) continue;
+      if (stagedHasChanges(root)) throw continueError;
+      git(root, ['-c', 'core.editor=true', 'rebase', '--skip']);
+    }
+  }
+  throw new Error('rebase の処理が 100 回を超えました');
+}
+
+function runRebase(root, upstream) {
+  try {
+    try {
+      git(root, ['-c', 'core.editor=true', 'rebase', upstream]);
+    } catch (error) {
+      if (!hasRebase(root)) throw error;
+      const result = finishGeneratedRebase(root);
+      if (!result.ok) {
+        if (hasRebase(root)) git(root, ['rebase', '--abort']);
+        return result;
+      }
+    }
+    if (hasRebase(root)) throw new Error('rebase が終了しませんでした');
+    return { ok: true, semantic: [] };
+  } catch (error) {
+    if (hasRebase(root)) {
+      try {
+        git(root, ['rebase', '--abort']);
+      } catch (abortError) {
+        error.message += `; rebase の中止にも失敗しました: ${gitError(abortError)}`;
+      }
+    }
+    throw error;
   }
 }
 
@@ -247,52 +290,48 @@ export async function syncPull(root, config, options = {}) {
   if (isAncestor(root, upstream, beforeHead)) {
     return { exitCode: 0, status: 'UP_TO_DATE', head: beforeHead };
   }
-  const stash = stashDirty(root);
-  let pullError = null;
-  let semantic = [];
-  if (isAncestor(root, 'HEAD', upstream)) {
-    try {
+  let stash = stashDirty(root);
+  try {
+    if (isAncestor(root, 'HEAD', upstream)) {
       git(root, ['merge', '--ff-only', upstream]);
-    } catch (error) {
-      pullError = error;
-    }
-  } else {
-    try {
-      git(root, ['-c', 'core.editor=true', 'rebase', upstream]);
-    } catch (error) {
-      const result = finishGeneratedRebase(root);
+    } else {
+      const result = runRebase(root, upstream);
       if (!result.ok) {
-        semantic = result.conflicts;
-        tryGit(root, ['rebase', '--abort']);
         if (stash) {
           const restored = restoreStash(root, stash);
           if (!restored.ok) return { exitCode: 3, status: 'STASH_CONFLICT', mode: 'pull', conflicts: restored.conflicts, stash: restored.stash, errors: [{ code: 'STASH_CONFLICT', message: restored.error }] };
+          stash = null;
         }
         return {
           exitCode: 3,
           status: 'CONFLICT',
           mode: 'pull',
-          conflicts: semantic,
+          conflicts: result.semantic,
           errors: [{ code: 'CONFLICT', message: '意味のある衝突です。sync --push を実行すると統合用の印を入れて返します' }],
         };
       }
-      pullError = null;
     }
+    if (stash) {
+      const restored = restoreStash(root, stash);
+      if (!restored.ok) return {
+        exitCode: 3,
+        status: 'STASH_CONFLICT',
+        mode: 'pull',
+        conflicts: restored.conflicts,
+        stash: restored.stash,
+        errors: [{ code: 'STASH_CONFLICT', message: restored.error }],
+      };
+      stash = null;
+    }
+    if (!options.noBuild && options.build) await options.build();
+    return { exitCode: 0, status: 'PULLED', head: git(root, ['rev-parse', 'HEAD']).stdout.trim() };
+  } catch (error) {
+    if (stash) {
+      const restored = restoreStash(root, stash);
+      if (!restored.ok) error.message += `; stash の復元にも失敗しました: ${restored.error}`;
+    }
+    throw error;
   }
-  if (pullError) throw pullError;
-  if (stash) {
-    const restored = restoreStash(root, stash);
-    if (!restored.ok) return {
-      exitCode: 3,
-      status: 'STASH_CONFLICT',
-      mode: 'pull',
-      conflicts: restored.conflicts,
-      stash: restored.stash,
-      errors: [{ code: 'STASH_CONFLICT', message: restored.error }],
-    };
-  }
-  if (!options.noBuild && options.build) await options.build();
-  return { exitCode: 0, status: 'PULLED', head: git(root, ['rev-parse', 'HEAD']).stdout.trim() };
 }
 
 function backupName(root) {
@@ -389,23 +428,29 @@ async function materializeConflict(root, config, localCommit, upstream, build) {
 
 async function preparePushCommit(root, message, remoteRef) {
   git(root, ['add', '-A']);
+  const head = tryGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])?.stdout.trim();
+  if (!head) {
+    // まだコミットが無い（空のリポジトリへの最初の push）: 置いたものを最初のコミットにする
+    if (!git(root, ['ls-files', '-z']).stdout.length) return { status: 'NOTHING_TO_PUSH' };
+    git(root, ['commit', '-q', '-m', message]);
+    return { status: 'COMMITTED', commit: git(root, ['rev-parse', 'HEAD']).stdout.trim() };
+  }
+  const hasStaged = stagedHasChanges(root);
+  const remoteExists = Boolean(remoteRef && refExists(root, remoteRef));
+  if (!hasStaged) {
+    if (remoteExists && head === git(root, ['rev-parse', remoteRef]).stdout.trim()) {
+      return { status: 'NOTHING_TO_PUSH' };
+    }
+    return { status: 'COMMITTED', commit: head };
+  }
   let summaries = [];
-  if (remoteRef && refExists(root, remoteRef)) {
-    const head = git(root, ['rev-parse', 'HEAD']).stdout.trim();
+  if (remoteExists) {
     const remoteHead = git(root, ['rev-parse', remoteRef]).stdout.trim();
     if (head !== remoteHead && isAncestor(root, remoteHead, head)) {
       const output = git(root, ['log', '--format=%s', `${remoteRef}..HEAD`]).stdout.trim();
       summaries = output ? output.split(/\r?\n/) : [];
       git(root, ['reset', '--soft', remoteRef]);
     }
-  }
-  try {
-    git(root, ['diff', '--cached', '--quiet']);
-    const noRemoteDiff = !remoteRef || !refExists(root, remoteRef) ||
-      git(root, ['rev-parse', 'HEAD']).stdout.trim() !== git(root, ['rev-parse', remoteRef]).stdout.trim();
-    if (!noRemoteDiff) return { status: 'NOTHING_TO_PUSH' };
-  } catch {
-    // A non-zero quiet diff means staged content exists.
   }
   const commitMessage = summaries.length
     ? `${message}\n\n${summaries.map((subject) => `- ${subject}`).join('\n')}`
@@ -459,15 +504,9 @@ export async function syncPush(root, config, options = {}) {
     let upstream = git(root, ['rev-parse', remoteRef]).stdout.trim();
     if (!isAncestor(root, upstream, 'HEAD')) {
       const localCommit = git(root, ['rev-parse', 'HEAD']).stdout.trim();
-      let semantic = [];
-      try {
-        git(root, ['-c', 'core.editor=true', 'rebase', upstream]);
-      } catch {
-        const result = finishGeneratedRebase(root);
-        if (!result.ok) semantic = result.conflicts;
-      }
-      if (semantic.length) {
-        tryGit(root, ['rebase', '--abort']);
+      const result = runRebase(root, upstream);
+      if (!result.ok) {
+        // localCommit は未 push の変更をすべて含む 1 コミット。退避はこれを指す
         const backup = backupName(root);
         git(root, ['branch', backup, localCommit]);
         if (options.abortOnConflict) {
@@ -476,7 +515,7 @@ export async function syncPush(root, config, options = {}) {
             status: 'CONFLICT',
             mode: 'aborted',
             backupBranch: backup,
-            conflicts: semantic,
+            conflicts: result.semantic,
             head: localCommit,
           };
         }
@@ -490,7 +529,7 @@ export async function syncPush(root, config, options = {}) {
             status: 'CONFLICT',
             mode: 'worktree',
             backupBranch: backup,
-            conflicts: semantic,
+            conflicts: result.semantic,
             base: materialized.base,
             remote: upstream,
           };

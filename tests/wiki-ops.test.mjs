@@ -116,8 +116,10 @@ function setup(t, { initialPush = false } = {}) {
     write(path.join(wiki, dir, '.gitkeep'), '');
   }
   if (initialPush) {
+    // AGENTS.md の §4 と同じ: 空のリポジトリに未コミットのまま置いて sync --push だけで最初の push をする
     const result = invoke(wiki, env, ['sync', '--push', '-m', 'initial wiki']);
     assert.equal(result.status, 0, JSON.stringify(result.json));
+    assert.equal(result.json.status, 'PUSHED', JSON.stringify(result.json));
   }
   return { base, env, dev, h1, remote, wiki };
 }
@@ -133,6 +135,11 @@ test('frontmatter parses scalar and list forms with CRLF and reports missing', a
   assert.equal(parsed.data.double, 'a"b');
   assert.deepEqual(parsed.data.block, ['x', 'y']);
   assert.deepEqual(parsed.data.inline, ['a', 'b']);
+  const edge = parseFrontmatter('---\ntitle: Tanaka\'s note\nstatus: active # memo\nrefs:\n- src/a.cpp@abcdef1\n---');
+  assert.equal(edge.error, null);
+  assert.equal(edge.data.title, "Tanaka's note");
+  assert.equal(edge.data.status, 'active');
+  assert.deepEqual(edge.data.refs, ['src/a.cpp@abcdef1']);
   assert.equal(parseFrontmatter('# no frontmatter\n').error, 'FM_MISSING');
 });
 
@@ -148,6 +155,13 @@ test('validate reports protocol errors, secret and conflict markers safely', (t)
   const codes = new Set(result.json.errors.map((error) => error.code));
   for (const code of ['FM_MISSING', 'FM_KIND', 'FM_STATUS', 'FM_DATE', 'FM_REFS', 'LINK_BROKEN', 'CONFLICT_MARKER', 'SECRET', 'MARKER']) assert.ok(codes.has(code), code);
   assert.ok(!JSON.stringify(result.json).includes(secret));
+  write(path.join(ctx.wiki, 'knowledge/research/required.md'), doc().replace('title: "Document"\n', ''));
+  write(path.join(ctx.wiki, 'knowledge/research/underline.md'), doc({ title: 'Underline', extra: 'Title\n=======\n' }));
+  const focused = invoke(ctx.wiki, ctx.env, ['validate']);
+  assert.ok(focused.json.errors.some((error) =>
+    error.file === 'knowledge/research/required.md' && error.code === 'FM_REQUIRED'));
+  assert.ok(!focused.json.errors.some((error) =>
+    error.file === 'knowledge/research/underline.md' && error.code === 'CONFLICT_MARKER'));
 });
 
 test('build creates hubs and index idempotently while preserving hand-written sections', (t) => {
@@ -213,6 +227,9 @@ test('new and refs normalize tracked paths and create valid inbox documents', (t
   const refs = invoke(ctx.wiki, ctx.env, ['refs', 'src/a.cpp']);
   assert.equal(refs.json.refs[0], `src/a.cpp@${ctx.h1.slice(0, 12)}`);
   assert.equal(invoke(ctx.wiki, ctx.env, ['refs', 'untracked.cpp']).status, 2);
+  const global = invoke(ctx.wiki, ctx.env, ['new', '--ticket', 'GLOBAL', '--kind', 'design', '--title', 'Shared', '--member', 'alice']);
+  assert.equal(global.status, 0, JSON.stringify(global.json));
+  assert.equal(invoke(ctx.wiki, ctx.env, ['validate']).status, 0);
 });
 
 test('concurrent additions from two clones rebuild one shared generated hub', (t) => {
@@ -258,11 +275,65 @@ test('semantic hub conflict returns a marked worktree and recoverable backup', (
   assert.equal(git(b, ['symbolic-ref', 'HEAD'], ctx.env), 'refs/heads/main');
   assert.ok(git(b, ['branch', '--list', `${result.json.backupBranch}`], ctx.env));
   assert.match(result.json.backupBranch, /^backup\//);
-  assert.ok(git(b, ['rev-parse', result.json.backupBranch], ctx.env));
-  const text = fs.readFileSync(path.join(b, 'tickets/PROJ-1.md'), 'utf8');
+  // 退避は B の変更（手のコミット＋build の再生成を 1 つにまとめたもの）を指す。HEAD はリモートの先頭
+  const backupCommit = git(b, ['rev-parse', result.json.backupBranch], ctx.env);
+  assert.equal(git(b, ['merge-base', '--is-ancestor', originalB, backupCommit], ctx.env), '');
+  assert.match(git(b, ['show', `${backupCommit}:tickets/PROJ-1.md`], ctx.env), /- remote\? no local B/);
+  assert.equal(git(b, ['rev-parse', 'HEAD'], ctx.env), result.json.remote);
+  for (const statePath of ['rebase-merge', 'rebase-apply']) {
+    const resolved = git(b, ['rev-parse', '--git-path', statePath], ctx.env);
+    const absolute = path.isAbsolute(resolved) ? resolved : path.join(b, resolved);
+    assert.equal(fs.existsSync(absolute), false, statePath);
+  }
+  let text = fs.readFileSync(path.join(b, 'tickets/PROJ-1.md'), 'utf8');
   assert.match(text, /<<<<<<< local/);
+  assert.ok(text.indexOf('<!-- AUTO-GEN:START -->') > text.indexOf('## 現在の状況・次にすること'));
   assert.equal(invoke(b, ctx.env, ['validate']).json.errors.some((error) => error.code === 'CONFLICT_MARKER'), true);
   assert.notEqual(originalB, localB);
+  text = text.replace(/<<<<<<< local\n([\s\S]*?)=======\n([\s\S]*?)>>>>>>> remote\n/, '$1$2');
+  write(path.join(b, 'tickets/PROJ-1.md'), text);
+  const pushed = invoke(b, ctx.env, ['sync', '--push', '-m', 'resolve']);
+  assert.equal(pushed.json.status, 'PUSHED', JSON.stringify(pushed.json));
+  const fresh = initClone(ctx.base, ctx.remote, 'fresh-resolved', ctx.env);
+  const resolvedHub = fs.readFileSync(path.join(fresh, 'tickets/PROJ-1.md'), 'utf8');
+  assert.match(resolvedHub, /- remote A/);
+  assert.match(resolvedHub, /- remote\? no local B/);
+  assert.equal(invoke(fresh, ctx.env, ['build', '--check']).status, 0);
+});
+
+test('frontmatter hub conflict preserves the file and is recoverable', (t) => {
+  const ctx = setup(t, { initialPush: true });
+  write(path.join(ctx.wiki, 'tickets/PROJ-1.md'), hub('PROJ-1', 'Ticket', '- base line\n'));
+  git(ctx.wiki, ['add', '-A'], ctx.env);
+  git(ctx.wiki, ['commit', '-m', 'base hub'], ctx.env);
+  assert.equal(invoke(ctx.wiki, ctx.env, ['sync', '--push', '-m', 'base']).json.status, 'PUSHED');
+  const b = cloneB(ctx);
+
+  write(path.join(ctx.wiki, 'tickets/PROJ-1.md'), hub('PROJ-1', 'Ticket', '- remote A\n')
+    .replace('updated_at: 2026-11-30', 'updated_at: 2026-12-01'));
+  git(ctx.wiki, ['add', '-A'], ctx.env);
+  git(ctx.wiki, ['commit', '-m', 'A frontmatter'], ctx.env);
+  assert.equal(invoke(ctx.wiki, ctx.env, ['sync', '--push', '-m', 'A']).json.status, 'PUSHED');
+
+  write(path.join(b, 'tickets/PROJ-1.md'), hub('PROJ-1', 'Ticket', '- local B\n')
+    .replace('updated_at: 2026-11-30', 'updated_at: 2026-12-02'));
+  git(b, ['add', '-A'], ctx.env);
+  git(b, ['commit', '-m', 'B frontmatter'], ctx.env);
+  const result = invoke(b, ctx.env, ['sync', '--push', '-m', 'B']);
+  assert.equal(result.status, 3, JSON.stringify(result.json));
+  assert.equal(result.json.mode, 'worktree');
+  const text = fs.readFileSync(path.join(b, 'tickets/PROJ-1.md'), 'utf8');
+  assert.match(text, /<<<<<<< local/);
+  assert.match(text, /- remote A/);
+  assert.match(text, /- local B/);
+  assert.equal(invoke(b, ctx.env, ['validate']).status, 1);
+
+  const resolved = text
+    .replace(/<<<<<<< local\n([\s\S]*?)=======\n([\s\S]*?)>>>>>>> remote\n/g, '$1$2')
+    .replace('updated_at: 2026-12-01\n=======\nupdated_at: 2026-12-02', 'updated_at: 2026-12-02');
+  write(path.join(b, 'tickets/PROJ-1.md'), resolved.replace(/<<<<<<< local\n|=======\n|>>>>>>> remote\n/g, ''));
+  assert.equal(invoke(b, ctx.env, ['validate']).status, 0);
+  assert.equal(invoke(b, ctx.env, ['sync', '--push', '-m', 'resolve frontmatter']).json.status, 'PUSHED');
 });
 
 test('abort-on-conflict keeps the local head and clean tree', (t) => {
@@ -275,11 +346,19 @@ test('abort-on-conflict keeps the local head and clean tree', (t) => {
   write(path.join(b, 'tickets/PROJ-1.md'), hub('PROJ-1', 'Ticket', '- B\n'));
   git(b, ['add', '-A'], ctx.env);
   git(b, ['commit', '-m', 'B'], ctx.env);
-  const head = git(b, ['rev-parse', 'HEAD'], ctx.env);
+  // B の未コミットの変更も含めて退避されること
+  write(path.join(b, 'inbox/bob/uncommitted.md'), doc({ title: 'Uncommitted B' }));
+  const remoteA = git(ctx.wiki, ['rev-parse', 'origin/main'], ctx.env);
   const result = invoke(b, ctx.env, ['sync', '--push', '-m', 'B', '--abort-on-conflict']);
   assert.equal(result.status, 3);
   assert.equal(result.json.mode, 'aborted');
-  assert.notEqual(head, '');
+  const headB = git(b, ['rev-parse', 'HEAD'], ctx.env);
+  assert.equal(result.json.head, headB);
+  assert.equal(git(b, ['rev-parse', result.json.backupBranch], ctx.env), headB);
+  assert.equal(git(b, ['symbolic-ref', 'HEAD'], ctx.env), 'refs/heads/main');
+  assert.match(git(b, ['show', `${headB}:tickets/PROJ-1.md`], ctx.env), /- B/);
+  assert.match(git(b, ['show', `${headB}:inbox/bob/uncommitted.md`], ctx.env), /Uncommitted B/);
+  assert.equal(git(ctx.wiki, ['ls-remote', ctx.remote, 'refs/heads/main'], ctx.env).split(/\s+/)[0], remoteA);
   assert.equal(git(b, ['status', '--porcelain'], ctx.env), '');
 });
 
@@ -308,6 +387,18 @@ test('push stops on secrets before creating a local commit', (t) => {
   assert.equal(result.json.status, 'VALIDATION_FAILED');
   assert.equal(git(ctx.wiki, ['rev-parse', 'origin/main'], ctx.env), beforeRemote);
   assert.equal(git(ctx.wiki, ['rev-parse', 'HEAD'], ctx.env), beforeHead);
+});
+
+test('manually committed first push creates the remote main branch', (t) => {
+  const ctx = setup(t);
+  assert.equal(invoke(ctx.wiki, ctx.env, ['build']).status, 0);
+  git(ctx.wiki, ['add', '-A'], ctx.env);
+  git(ctx.wiki, ['commit', '-m', 'manual initial'], ctx.env);
+  const result = invoke(ctx.wiki, ctx.env, ['sync', '--push', '-m', 'init']);
+  assert.equal(result.status, 0, JSON.stringify(result.json));
+  assert.equal(result.json.status, 'PUSHED', JSON.stringify(result.json));
+  assert.equal(git(ctx.wiki, ['ls-remote', ctx.remote, 'refs/heads/main'], ctx.env).split(/\s+/)[0],
+    git(ctx.wiki, ['rev-parse', 'HEAD'], ctx.env));
 });
 
 test('safety helpers reject escape paths and scripts avoid prohibited APIs', async (t) => {
