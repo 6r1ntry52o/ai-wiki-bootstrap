@@ -114,6 +114,16 @@ kind（置き場所は `knowledge/<kind>/`）:
 - Wiki の内容を個人のメモへ書き出すのは自由（逆向きは確認が要る）。
 <!-- END vaultGuard -->
 
+## 8. 既存のノウハウを取り込む（メンバーが個人のノウハウを持ち込むとき）
+
+ユーザーに頼まれたときだけする。手順はセットアップと同じで、**対応表をユーザーが承認してから**適用する。
+
+1. `wiki-ops migrate scan --from "<取り込み元のフォルダ>" --json` → `.wiki-ops/migration/plan.json`（対応表）と `plan.md`（人が読む表）ができる。取り込み元には書かない。
+2. `plan.json` の行（動作 `copy` / `skip`・先・題・チケット・kind・状態・`duplicateOf`）を整える。既に Wiki にある話題は、新しく置かずに `duplicateOf` で統合先を指す（Single Source of Truth）。`secrets` のある行と、個人的な内容の行は、共有してよいかをユーザーに確かめる。
+3. `wiki-ops migrate render --json` → `plan.md` をユーザーに見せ、OK をもらったら承認コードを控える。
+4. `wiki-ops migrate apply --approve <承認コード> --json`。`pendingMerges` を意味で統合し、`unresolvedLinks` と `errors` を直す。
+5. `wiki-ops sync --push -m "<要約>" --json`。push の前に戻すなら `git reset --hard <backupTag>`（ユーザーに確かめてから）。
+
 ## コマンド早見
 
 | コマンド | 何をする |
@@ -125,5 +135,6 @@ kind（置き場所は `knowledge/<kind>/`）:
 | `check-stale` | `refs` のファイルが dev-repo で変わった文書を一覧 |
 | `new` | inbox に frontmatter 入りの新しい文書を作る |
 | `refs <パス>...` | dev-repo の今の HEAD で `refs` の行を出す |
+| `migrate scan` / `render` / `apply` | 既存のノウハウを対応表で再割当てして取り込む（§8） |
 
 dev-repo の場所は `--dev-repo <パス>` ＞ 環境変数 `WIKI_DEV_REPO_PATH` ＞ `.wiki-ops/local.json` ＞ `.wiki-ops/config.json` の順で決まる。

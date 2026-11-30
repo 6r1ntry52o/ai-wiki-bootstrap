@@ -53,7 +53,8 @@ flowchart LR
 - Node.js 18 以上・Git
 - `AGENTS.md` などの指示ファイルを読む AI エージェント（GitHub Copilot のエージェントモード・Copilot CLI・Claude Code・Codex など）
 - Git サーバは何でもよい（GitHub・GitLab・社内の bare リポジトリ）。CI は使わない。
-- `{wiki-repo}` は先に空のリポジトリとして作っておく。
+- `{wiki-repo}` は先に作っておく。空でも、既存のノウハウが入ったリポジトリでもよい（下の「既存のノウハウを取り込む」）。
+- メンバー全員が `{wiki-repo}` の main に直接 push できること。GitLab は既定でデフォルトブランチを保護していて Developer は push できないので、`{wiki-repo}` だけ許可しておく。
 
 ## セットアップ（管理者が 1 回）
 
@@ -77,6 +78,30 @@ flowchart LR
 ### CLI の AI エージェントの例
 
 3 つを clone した親フォルダで AI の CLI を起動し、同じように「`ai-wiki-bootstrap/AGENTS.md` を読んで、ノウハウ Wiki のセットアップを始めて」と頼む。3 つのフォルダが AI から見えれば、起動のしかたは問わない。
+
+## 既存のノウハウを取り込む
+
+チームや各メンバーが、すでに自分の構成でノウハウを書き溜めているなら、この基盤の構成（`knowledge/<kind>/`・チケットのハブ・frontmatter）へ再割当てして取り込める。取り込み元は 2 種類あり、両方を同時に扱える。
+
+- `{wiki-repo}` の中に既にある md: `git mv` で再配置する（履歴が残る）
+- 各メンバーが別に持つリポジトリ・フォルダ: 読むだけで、コピーして取り込む（元は変えない）
+
+```mermaid
+flowchart LR
+  S["migrate scan<br/>（CLI が一覧と推定）"] --> P["対応表の案<br/>（AI が整える）"]
+  P --> A{"人が承認<br/>（承認コード）"}
+  A -->|OK| X["migrate apply<br/>（CLI が機械的に適用・1 コミット）"]
+  A -->|直す| P
+  X --> M["重複の統合・リンクの手直し<br/>（AI）"]
+  M --> U["sync --push"]
+```
+
+- 対応表は 1 ファイル 1 行（元 → 動作・行き先・題・チケット・kind・状態・統合先）。チケットと kind はパス・ファイル名・見出しから推定し、AI が直す。
+- 承認した表と違う物は適用されない（承認コード＝表の中身のハッシュ）。scan の後で取り込み元が変わっていても止まる。
+- 適用は、`git mv`／コピー → frontmatter を付ける（既存のキーは残す）→ 動かしたファイルへの相対リンクを書き換える → Obsidian の `[[ ]]` を相対リンクに直す → INDEX とハブを作る、を 1 コミットで行う。前の状態は `migrate-backup/<日時>` のタグに残る。
+- 秘密の疑いのある行は表に出る。個人のノウハウを共有へ出す前に、行ごとに確かめられる。
+
+セットアップのときは `AGENTS.md` の §4、運用が始まった後にメンバーが持ち込むときは `.wiki-ops/PROTOCOL.md` の §8 の手順で、AI が進める。
 
 ## 2 人目からの参加
 
@@ -138,6 +163,9 @@ sequenceDiagram
 | `sync --push -m "<要約>"` | 検証 → 再生成 → 1 コミット → rebase → push（最大 `--max-retries` 回）。自動生成の部分の衝突は作り直して解く。意味の衝突は `backup/<日時>` ブランチに退避してから、統合用の印を入れて返す（`--abort-on-conflict` なら push せずに止まる） |
 | `new` | inbox に frontmatter 入りの新しい文書を作る |
 | `refs <パス>...` | dev-repo の今の HEAD で `refs` の行を出す |
+| `migrate scan [--from <フォルダ>]...` | 既存のノウハウを一覧にして、対応表の案（`.wiki-ops/migration/plan.json`・`plan.md`）を作る |
+| `migrate render` | 直した対応表を検証し、`plan.md` と承認コードを作り直す |
+| `migrate apply --approve <承認コード>` | 承認した対応表を適用する（再配置・コピー・frontmatter・リンクの書き換え・1 コミット） |
 
 終了コード: `0` 成功・`1` 失敗（検証の失敗・push の失敗）・`2` 使い方や状態の誤り・`3` コンフリクト（AI の統合待ち）。
 
