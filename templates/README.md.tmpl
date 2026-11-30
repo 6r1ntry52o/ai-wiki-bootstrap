@@ -1,0 +1,16 @@
+# {{DEV_REPO_NAME}} ノウハウ Wiki
+
+{{DEV_REPO_NAME}} の開発で AI が調べたこと・決めたことを貯める場所。**書くのは AI**（各メンバーの AI がセッション中に書いて main に push する）。人は読むだけ。
+
+- 入口: [INDEX.md](INDEX.md) — 全チケット・関連図・鮮度（stale）・整理候補
+- チケットごとのまとめ: [tickets/](tickets/)
+- 確定した知見: [knowledge/](knowledge/)
+- 運用ルール（AI 向け）: [.wiki-ops/PROTOCOL.md](.wiki-ops/PROTOCOL.md)
+
+## 参加のしかた
+
+1. このリポジトリを clone して、普段のワークスペース（{{DEV_REPO_NAME}} を開いているもの）に足す。
+2. AI に「このノウハウ Wiki の `AGENTS.md` に従って」と伝える。初回だけ、AI がメンバー名と {{DEV_REPO_NAME}} の場所を聞いて `.wiki-ops/local.json`（git に入らない）を作る。
+3. あとはいつも通り AI と話すだけ。調べた結果は AI が自動でここに書いて共有する。
+
+Node.js 18 以上と Git が要る。

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "devRepoName": "my-product",
+  "devRepoPath": "../my-product",
+  "remote": "origin",
+  "branch": "main",
+  "ticket": {
+    "pattern": "^[A-Z][A-Z0-9]*-[0-9]+$",
+    "example": "PROJ-123"
+  },
+  "kinds": [
+    { "name": "req", "label": "要求" },
+    { "name": "design", "label": "設計" },
+    { "name": "research", "label": "調査" },
+    { "name": "decision", "label": "決定" }
+  ],
+  "ticketStatuses": ["open", "in_progress", "blocked", "done", "closed"],
+  "inboxRetentionDays": 14,
+  "vaultGuard": false,
+  "language": "ja"
+}

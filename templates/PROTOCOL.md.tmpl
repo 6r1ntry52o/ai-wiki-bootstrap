@@ -1,0 +1,125 @@
+# PROTOCOL — {{DEV_REPO_NAME}} ノウハウ Wiki の運用ルール（AI 向け）
+
+このリポジトリ（以下 Wiki）は、開発リポジトリ {{DEV_REPO_NAME}}（以下 dev-repo）の知見を貯める AI 専用の領域。人はブラウザで読むだけ。Git の操作・整理・コンフリクトの解消は、あなた（AI）と `.wiki-ops/wiki-ops.mjs` がする。
+
+- コマンドは `node <Wiki のルート>/.wiki-ops/wiki-ops.mjs <コマンド> --json`。どのディレクトリから実行してもよい（以下 `wiki-ops` と略す）。
+- `--json` の結果は `status` と `errors` を見て判断する。
+- dev-repo には何も書かない（ファイルの追加・変更・git の書き込み操作をしない）。
+
+## 0. この PC で初めて使うとき
+
+`.wiki-ops/local.json` が無ければ、ユーザーに 2 つを聞いて作る（`.gitignore` 済み・git に入らない）。
+
+```json
+{ "member": "<英小文字・数字・._- のメンバー名>", "devRepoPath": "<dev-repo の絶対パス>" }
+```
+
+## 1. セッションの始め
+
+1. `wiki-ops sync --pull --json`。`CONFLICT` / `STASH_CONFLICT` なら §5。
+2. **全部は読まない。** `INDEX.md` → 今の話題のチケットのハブ `tickets/<チケット>.md` → 必要な文書だけを開く。
+3. チケットは、ユーザーの話・dev-repo のブランチ名（`git -C <dev-repo> branch --show-current`）から決める。決められなければユーザーに聞く。チケットの形の例: `{{TICKET_EXAMPLE}}`。
+
+## 2. 調べる・鮮度を確かめる
+
+- 文書に `⚠️ stale` が付いている、または dev-repo の実コードと食い違うときは、**実コードを正とする**。確かめて文書を直し、`refs` を今の HEAD に更新する（`wiki-ops refs <dev-repo 内のパス>... --json` が `refs` の行を出す）。
+- Wiki に無いことは dev-repo を調べる。
+
+## 3. 書く（Write Gate）
+
+書くのは「他のメンバーや次の AI が調べ直さずに済むこと」だけ。
+
+- 書く: 事実（どこに何があり、どう動くか）／判断とその理由／ハマりどころと回避策
+- 書かない: 途中のエラーログ・試行錯誤の経過・dev-repo を読めばすぐわかること・個人情報・秘密（鍵・トークン・パスワード）
+- 推測を書くときは「未確認」と明記する
+
+書き方:
+
+- 調査中のメモは `wiki-ops new --ticket <チケット> --kind <kind> --title "<題>" --ref <dev-repo 内のパス> --json` で `inbox/<member>/` に作り、そこへ書く。
+- **同じ話題の文書が既にあれば、新しく作らずそこへ統合する**（Single Source of Truth）。
+- 確定した知見・再利用の価値が高いものは `knowledge/<kind>/` へ移す（昇格）。移したら inbox の元は消す。
+- 古くなった文書は消さずに `status: superseded` にし、本文の頭に後継の文書へのリンクを置く。
+- 参照した dev-repo のファイルは必ず `refs` に `パス@HEAD のハッシュ` で書く。
+- チケットのハブ `tickets/<チケット>.md` は「現在の状況・次にすること」だけを 3〜10 行に保つ。`<!-- AUTO-GEN:START -->`〜`<!-- AUTO-GEN:END -->` の間と `INDEX.md` は編集しない（build が作る）。
+- リンクは相対パスの Markdown リンク（`[題](../knowledge/design/x.md)`）。`[[ ]]` は GitHub / GitLab で読めないので使わない。
+- 本文の書き方: {{BODY_GUIDE}}
+
+### frontmatter の契約（inbox/ と knowledge/ の全文書）
+
+```yaml
+---
+title: 認証トークン更新フローの調査
+ticket: {{TICKET_EXAMPLE}}
+kind: research
+status: active
+author: tanaka
+updated_at: 2026-11-30
+refs:
+  - src/auth/token.cpp@a1b2c3d4e5f6
+---
+```
+
+| キー | 必須 | 値 |
+|---|---|---|
+| `title` | ✅ | 一覧と図に出る短い題 |
+| `ticket` | ✅ | チケット（`{{TICKET_EXAMPLE}}` の形）。チケットをまたぐ知見は `GLOBAL`。`#` で始まるなら `"#123"` と引用する |
+| `kind` | ✅ | 下の表のどれか |
+| `status` | ✅ | `draft`（調査中）／`active`（使える）／`superseded`（後継あり）／`archived`（役目を終えた） |
+| `author` | | メンバー名 |
+| `updated_at` | ✅ | 最後に直した日（`YYYY-MM-DD`）。直したら更新する |
+| `refs` | | 参照した dev-repo のファイル（`パス@コミットハッシュ`・パスは dev-repo のルートから `/` 区切り） |
+
+kind（置き場所は `knowledge/<kind>/`）:
+
+{{KINDS_TABLE}}
+
+## 4. 共有する（main へ即 push）
+
+区切りごとと、セッションの終わりに `wiki-ops sync --push -m "<何を足したかの要約>" --json`。検証 → INDEX とハブの再生成 → 1 コミット → rebase → push を CLI がまとめてする。
+
+| status | すること |
+|---|---|
+| `PUSHED` / `NOTHING_TO_PUSH` | 終わり |
+| `VALIDATION_FAILED` | `errors` を直してもう一度（秘密の検出 `SECRET` なら、その値を消す） |
+| `CONFLICT` | §5 |
+| `PUSH_FAILED` / `RETRY_EXHAUSTED` | ユーザーに知らせる（ローカルのコミットは残っている） |
+| `BAD_STATE` | `errors` の指示をユーザーに見せて止まる |
+
+## 5. コンフリクト
+
+- `CONFLICT`（`mode: "worktree"`）: `conflicts` のファイルに `<<<<<<< local`〜`=======`〜`>>>>>>> remote` が入っている。**両方の知見を失わないよう意味で統合**して印を消す。AUTO-GEN の中は気にしない（build が作り直す）。自分の元の版は `backupBranch` に残っている。直したら `sync --push` をもう一度。
+- `CONFLICT`（`mode: "aborted"`）: push せずに止まっている（自分のコミットはそのまま・`backupBranch` にも退避済み）。ユーザーに知らせる。
+- `STASH_CONFLICT`: pull の後で手元の変更を戻すときに当たった。印を消して統合し、`stash` に出たハッシュの退避を `git stash list` で確かめてから消す。
+- 意味が矛盾して決められないときは、両案をユーザーに見せて聞く。
+- 片付いた `backup/` ブランチは、ユーザーに確かめてから消してよい。
+
+## 6. 整理（ゴミ掃除）
+
+`INDEX.md` の「inbox の整理候補」（`superseded` / `archived`、または {{RETENTION_DAYS}} 日以上更新の無い inbox の文書）を見て、昇格・統合・削除する。
+
+- 自分の inbox は自由に整理してよい。他のメンバーの inbox は、knowledge に統合済みのものと `superseded` / `archived` のものだけ消してよい。
+- 1 セッションで整理しすぎない（目安 5 件まで）。
+
+<!-- IF vaultGuard -->
+## 7. 個人の領域との境界
+
+このワークスペースには個人のメモ（Obsidian Vault など）が同居していることがある。
+
+- Wiki に書く根拠は、dev-repo の事実と、今のセッションでユーザーと合意したことに限る。
+- 個人のメモから Wiki へ書き写すときは、個人情報・私的なメモ・機密を除き、**チームに共有してよいかユーザーに確かめてから**書く。
+- Wiki の内容を個人のメモへ書き出すのは自由（逆向きは確認が要る）。
+<!-- END vaultGuard -->
+
+## コマンド早見
+
+| コマンド | 何をする |
+|---|---|
+| `sync --pull` | リモートの最新を取り込む（手元の未コミットの変更は退避して戻す） |
+| `sync --push -m "<要約>"` | 検証 → 再生成 → 1 コミット → rebase → push。`--abort-on-conflict` で意味の衝突時に止まる |
+| `validate` | frontmatter・リンク切れ・コンフリクトの印・秘密の混入を検査 |
+| `build` | `INDEX.md` とハブの AUTO-GEN を作り直す（`--check` は古いかだけ見る） |
+| `check-stale` | `refs` のファイルが dev-repo で変わった文書を一覧 |
+| `new` | inbox に frontmatter 入りの新しい文書を作る |
+| `refs <パス>...` | dev-repo の今の HEAD で `refs` の行を出す |
+
+dev-repo の場所は `--dev-repo <パス>` ＞ 環境変数 `WIKI_DEV_REPO_PATH` ＞ `.wiki-ops/local.json` ＞ `.wiki-ops/config.json` の順で決まる。

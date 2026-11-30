@@ -1,0 +1,12 @@
+# AGENTS.md — {{DEV_REPO_NAME}} ノウハウ Wiki
+
+このリポジトリは、{{DEV_REPO_NAME}} の開発で AI が調べたこと・決めたことを貯める **AI 専用のノウハウ Wiki**。人はブラウザで読むだけ。Git の操作と整理は AI と同梱の CLI がする。
+
+**作業を始める前に `.wiki-ops/PROTOCOL.md` を読み、そのとおりに動くこと。** 要点:
+
+- 最初に `node <このリポのルート>/.wiki-ops/wiki-ops.mjs sync --pull --json`（どのディレクトリから実行してもよい）
+- 読む順: `INDEX.md` → `tickets/<チケット>.md` → 必要な文書だけ（全部は読まない）
+- 書く先: 調査中は `inbox/<自分のメンバー名>/`、確定したら `knowledge/<kind>/`。frontmatter の契約を守る
+- 区切りとセッションの終わりに `node <このリポのルート>/.wiki-ops/wiki-ops.mjs sync --push -m "<要約>" --json`
+- `INDEX.md` と `<!-- AUTO-GEN:START -->`〜`<!-- AUTO-GEN:END -->` の間は編集しない（build が作る）
+- 開発リポジトリ（{{DEV_REPO_NAME}}）には何も書かない（読むだけ）
